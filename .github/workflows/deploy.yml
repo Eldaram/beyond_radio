@@ -50,6 +50,7 @@ jobs:
           cp backend/package.json backend/package-lock.json release/backend/
           cp -r backend/dist release/backend/dist
           cp -r frontend/dist release/frontend/dist
+          (cd release/backend && npm ci --omit=dev --no-audit --no-fund)
 
       - name: Autoriser temporairement l'IP du runner dans le pare-feu SSH o2switch
         env:
@@ -127,45 +128,21 @@ jobs:
             --exclude='.env' \
             --exclude='music/' \
             --exclude='tmp/' \
-            --exclude='node_modules/' \
-            --exclude='backend/node_modules/' \
+            --exclude='/node_modules/' \
             release/ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
 
-      - name: Installer les dépendances production & redémarrer Passenger
+      - name: Redémarrer Phusion Passenger sur o2switch
         env:
           SSH_HOST: ${{ secrets.O2SWITCH_SSH_HOST }}
           SSH_USER: ${{ secrets.O2SWITCH_SSH_USER }}
           SSH_PORT: ${{ secrets.O2SWITCH_SSH_PORT || '22' }}
           DEPLOY_PATH: ${{ secrets.O2SWITCH_DEPLOY_PATH }}
-          NODE_ACTIVATE: ${{ secrets.O2SWITCH_NODE_ACTIVATE }}
         run: |
           ssh -i ~/.ssh/o2switch_deploy -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new \
-            "$SSH_USER@$SSH_HOST" bash -s -- "$DEPLOY_PATH" "${NODE_ACTIVATE:-}" << 'EOF'
+            "$SSH_USER@$SSH_HOST" bash -s -- "$DEPLOY_PATH" << 'EOF'
           set -euo pipefail
           DEPLOY_PATH="$1"
-          NODE_ACTIVATE="${2:-}"
 
-          # Activer l'environnement virtuel Node.js créé par cPanel (Setup Node.js App)
-          set +u
-          if [ -n "$NODE_ACTIVATE" ] && [ -f "$NODE_ACTIVATE" ]; then
-            # shellcheck disable=SC1090
-            source "$NODE_ACTIVATE"
-          else
-            REL_PATH="${DEPLOY_PATH#"$HOME"/}"
-            APP_DIR_NAME="$(basename "$DEPLOY_PATH")"
-            FOUND_ACTIVATE="$(ls -1 "$HOME/nodevenv/$REL_PATH"/*/bin/activate "$HOME/nodevenv/$APP_DIR_NAME"/*/bin/activate 2>/dev/null | sort -V | tail -n 1 || true)"
-            if [ -n "$FOUND_ACTIVATE" ] && [ -f "$FOUND_ACTIVATE" ]; then
-              # shellcheck disable=SC1090
-              source "$FOUND_ACTIVATE"
-            fi
-          fi
-          set -u
-
-          echo "Node actif : $(node -v) | npm : $(npm -v)"
-          cd "$DEPLOY_PATH/backend"
-          npm ci --omit=dev --no-audit --no-fund
-
-          # Déclencher le redémarrage gracieux de Phusion Passenger (cPanel / o2switch)
           mkdir -p "$DEPLOY_PATH/tmp" "$DEPLOY_PATH/music"
           touch "$DEPLOY_PATH/tmp/restart.txt"
           echo "Déploiement Beyond Radio terminé et Passenger rechargé."
