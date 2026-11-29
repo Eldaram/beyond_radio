@@ -140,23 +140,26 @@ jobs:
           NODE_ACTIVATE: ${{ secrets.O2SWITCH_NODE_ACTIVATE }}
         run: |
           ssh -i ~/.ssh/o2switch_deploy -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new \
-            "$SSH_USER@$SSH_HOST" bash -s -- "$DEPLOY_PATH" "$NODE_ACTIVATE" << 'EOF'
+            "$SSH_USER@$SSH_HOST" bash -s -- "$DEPLOY_PATH" "${NODE_ACTIVATE:-}" << 'EOF'
           set -euo pipefail
           DEPLOY_PATH="$1"
-          NODE_ACTIVATE="$2"
+          NODE_ACTIVATE="${2:-}"
 
           # Activer l'environnement virtuel Node.js créé par cPanel (Setup Node.js App)
+          set +u
           if [ -n "$NODE_ACTIVATE" ] && [ -f "$NODE_ACTIVATE" ]; then
             # shellcheck disable=SC1090
             source "$NODE_ACTIVATE"
           else
+            REL_PATH="${DEPLOY_PATH#"$HOME"/}"
             APP_DIR_NAME="$(basename "$DEPLOY_PATH")"
-            FOUND_ACTIVATE="$(ls -1 "$HOME/nodevenv/$APP_DIR_NAME"/*/bin/activate 2>/dev/null | sort -V | tail -n 1 || true)"
+            FOUND_ACTIVATE="$(ls -1 "$HOME/nodevenv/$REL_PATH"/*/bin/activate "$HOME/nodevenv/$APP_DIR_NAME"/*/bin/activate 2>/dev/null | sort -V | tail -n 1 || true)"
             if [ -n "$FOUND_ACTIVATE" ] && [ -f "$FOUND_ACTIVATE" ]; then
               # shellcheck disable=SC1090
               source "$FOUND_ACTIVATE"
             fi
           fi
+          set -u
 
           echo "Node actif : $(node -v) | npm : $(npm -v)"
           cd "$DEPLOY_PATH/backend"
