@@ -51,6 +51,30 @@ jobs:
           cp -r backend/dist release/backend/dist
           cp -r frontend/dist release/frontend/dist
 
+      - name: Autoriser temporairement l'IP du runner dans le pare-feu SSH o2switch
+        env:
+          SSH_HOST: ${{ secrets.O2SWITCH_SSH_HOST }}
+          SSH_USER: ${{ secrets.O2SWITCH_SSH_USER }}
+          SSH_PORT: ${{ secrets.O2SWITCH_SSH_PORT || '22' }}
+          CPANEL_PASSWORD: ${{ secrets.O2SWITCH_CPANEL_PASSWORD }}
+        run: |
+          if [ -z "$CPANEL_PASSWORD" ]; then
+            echo "O2SWITCH_CPANEL_PASSWORD non défini : whitelist pare-feu SSH ignorée."
+            exit 0
+          fi
+
+          RUNNER_IP="$(curl -4fsS https://api.ipify.org)"
+          echo "RUNNER_IP=$RUNNER_IP" >> "$GITHUB_ENV"
+          echo "Autorisation temporaire de l'IP runner $RUNNER_IP sur le port $SSH_PORT..."
+
+          curl -fsSm 45 \
+            -u "${SSH_USER}:${CPANEL_PASSWORD}" \
+            "https://${SSH_HOST}:2083/execute/SshWhitelist/add?address=${RUNNER_IP}&port=${SSH_PORT}"
+          echo ""
+
+          # Délai nécessaire pour l'application de la règle sur le pare-feu o2switch
+          sleep 10
+
       - name: Configurer la clé SSH
         env:
           SSH_KEY: ${{ secrets.O2SWITCH_SSH_KEY }}
@@ -118,6 +142,27 @@ jobs:
           touch "$DEPLOY_PATH/tmp/restart.txt"
           echo "Déploiement Beyond Radio terminé et Passenger rechargé."
           EOF
+
+      - name: Retirer l'IP temporaire du pare-feu SSH o2switch
+        if: always()
+        env:
+          SSH_HOST: ${{ secrets.O2SWITCH_SSH_HOST }}
+          SSH_USER: ${{ secrets.O2SWITCH_SSH_USER }}
+          SSH_PORT: ${{ secrets.O2SWITCH_SSH_PORT || '22' }}
+          CPANEL_PASSWORD: ${{ secrets.O2SWITCH_CPANEL_PASSWORD }}
+        run: |
+          if [ -z "$CPANEL_PASSWORD" ] || [ -z "${RUNNER_IP:-}" ]; then
+            exit 0
+          fi
+          echo "Nettoyage de l'exception pare-feu pour $RUNNER_IP (in + out)..."
+          curl -sm 45 \
+            -u "${SSH_USER}:${CPANEL_PASSWORD}" \
+            "https://${SSH_HOST}:2083/execute/SshWhitelist/remove?address=${RUNNER_IP}&port=${SSH_PORT}&direction=in" || true
+          echo ""
+          curl -sm 45 \
+            -u "${SSH_USER}:${CPANEL_PASSWORD}" \
+            "https://${SSH_HOST}:2083/execute/SshWhitelist/remove?address=${RUNNER_IP}&port=${SSH_PORT}&direction=out" || true
+          echo ""
 
       - name: Vérifier l'endpoint /api/health (optionnel)
         env:

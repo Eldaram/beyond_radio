@@ -85,9 +85,10 @@ Dans GitHub → **Settings** → **Secrets and variables** → **Actions** → *
 
 | Secret | Obligatoire | Valeur |
 | :--- | :---: | :--- |
-| `O2SWITCH_SSH_HOST` | Oui | Nom d’hôte SSH o2switch (ex. `xxxx.o2switch.net` ou `radiobeyond.oxadear.fr`) |
+| `O2SWITCH_SSH_HOST` | Oui | Nom d’hôte direct du serveur o2switch (ex. `xxxx.o2switch.net`, visible dans cPanel — évitez un domaine proxifié par Cloudflare) |
 | `O2SWITCH_SSH_USER` | Oui | Votre identifiant cPanel o2switch |
 | `O2SWITCH_SSH_KEY` | Oui | Contenu complet de `~/.ssh/o2switch_beyond` (`-----BEGIN OPENSSH PRIVATE KEY----- ...`) |
+| `O2SWITCH_CPANEL_PASSWORD` | Oui | Mot de passe de votre compte cPanel o2switch (autorise temporairement l’IP du runner GitHub sur le pare-feu SSH puis la nettoie) |
 | `O2SWITCH_DEPLOY_PATH` | Oui | `/home/<votre_user>/beyond_radio` |
 | `O2SWITCH_APP_URL` | Recommandé | `https://radiobeyond.oxadear.fr` |
 | `O2SWITCH_SSH_PORT` | Non | Uniquement si différent de `22` |
