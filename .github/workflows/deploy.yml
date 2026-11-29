@@ -56,10 +56,11 @@ jobs:
           SSH_HOST: ${{ secrets.O2SWITCH_SSH_HOST }}
           SSH_USER: ${{ secrets.O2SWITCH_SSH_USER }}
           SSH_PORT: ${{ secrets.O2SWITCH_SSH_PORT || '22' }}
+          CPANEL_TOKEN: ${{ secrets.O2SWITCH_CPANEL_TOKEN }}
           CPANEL_PASSWORD: ${{ secrets.O2SWITCH_CPANEL_PASSWORD }}
         run: |
-          if [ -z "$CPANEL_PASSWORD" ]; then
-            echo "O2SWITCH_CPANEL_PASSWORD non défini : whitelist pare-feu SSH ignorée."
+          if [ -z "$CPANEL_TOKEN" ] && [ -z "$CPANEL_PASSWORD" ]; then
+            echo "Aucun secret cPanel défini (O2SWITCH_CPANEL_PASSWORD ou O2SWITCH_CPANEL_TOKEN) : whitelist pare-feu SSH ignorée."
             exit 0
           fi
 
@@ -67,10 +68,34 @@ jobs:
           echo "RUNNER_IP=$RUNNER_IP" >> "$GITHUB_ENV"
           echo "Autorisation temporaire de l'IP runner $RUNNER_IP sur le port $SSH_PORT..."
 
-          curl -fsSm 45 \
-            -u "${SSH_USER}:${CPANEL_PASSWORD}" \
-            "https://${SSH_HOST}:2083/execute/SshWhitelist/add?address=${RUNNER_IP}&port=${SSH_PORT}"
-          echo ""
+          if [ -n "$CPANEL_TOKEN" ]; then
+            curl -fsSm 45 \
+              -H "Authorization: cpanel ${SSH_USER}:${CPANEL_TOKEN}" \
+              "https://${SSH_HOST}:2083/execute/SshWhitelist/add?address=${RUNNER_IP}&port=${SSH_PORT}"
+            echo ""
+          else
+            # Authentification session cPanel via /login/?login_only=1 (Basic Auth désactivé sur /execute/ en cPanel récent)
+            LOGIN_JSON="$(curl -fsSm 45 -c /tmp/cpanel.cookies -X POST \
+              --data-urlencode "user=${SSH_USER}" \
+              --data-urlencode "pass=${CPANEL_PASSWORD}" \
+              "https://${SSH_HOST}:2083/login/?login_only=1")"
+
+            SECURITY_TOKEN="$(node -e "
+              const data = JSON.parse(process.argv[1]);
+              if (data.status !== 1 || !data.security_token) {
+                console.error('Échec connexion cPanel :', JSON.stringify(data));
+                process.exit(1);
+              }
+              process.stdout.write(data.security_token);
+            " "$LOGIN_JSON")"
+
+            echo "::add-mask::$SECURITY_TOKEN"
+            echo "CPANEL_SECURITY_TOKEN=$SECURITY_TOKEN" >> "$GITHUB_ENV"
+
+            curl -fsSm 45 -b /tmp/cpanel.cookies \
+              "https://${SSH_HOST}:2083${SECURITY_TOKEN}/execute/SshWhitelist/add?address=${RUNNER_IP}&port=${SSH_PORT}"
+            echo ""
+          fi
 
           # Délai nécessaire pour l'application de la règle sur le pare-feu o2switch
           sleep 10
@@ -149,20 +174,32 @@ jobs:
           SSH_HOST: ${{ secrets.O2SWITCH_SSH_HOST }}
           SSH_USER: ${{ secrets.O2SWITCH_SSH_USER }}
           SSH_PORT: ${{ secrets.O2SWITCH_SSH_PORT || '22' }}
-          CPANEL_PASSWORD: ${{ secrets.O2SWITCH_CPANEL_PASSWORD }}
+          CPANEL_TOKEN: ${{ secrets.O2SWITCH_CPANEL_TOKEN }}
         run: |
-          if [ -z "$CPANEL_PASSWORD" ] || [ -z "${RUNNER_IP:-}" ]; then
+          if [ -z "${RUNNER_IP:-}" ]; then
             exit 0
           fi
-          echo "Nettoyage de l'exception pare-feu pour $RUNNER_IP (in + out)..."
-          curl -sm 45 \
-            -u "${SSH_USER}:${CPANEL_PASSWORD}" \
-            "https://${SSH_HOST}:2083/execute/SshWhitelist/remove?address=${RUNNER_IP}&port=${SSH_PORT}&direction=in" || true
-          echo ""
-          curl -sm 45 \
-            -u "${SSH_USER}:${CPANEL_PASSWORD}" \
-            "https://${SSH_HOST}:2083/execute/SshWhitelist/remove?address=${RUNNER_IP}&port=${SSH_PORT}&direction=out" || true
-          echo ""
+
+          if [ -n "$CPANEL_TOKEN" ]; then
+            echo "Nettoyage de l'exception pare-feu pour $RUNNER_IP (in + out)..."
+            curl -sm 45 \
+              -H "Authorization: cpanel ${SSH_USER}:${CPANEL_TOKEN}" \
+              "https://${SSH_HOST}:2083/execute/SshWhitelist/remove?address=${RUNNER_IP}&port=${SSH_PORT}&direction=in" || true
+            echo ""
+            curl -sm 45 \
+              -H "Authorization: cpanel ${SSH_USER}:${CPANEL_TOKEN}" \
+              "https://${SSH_HOST}:2083/execute/SshWhitelist/remove?address=${RUNNER_IP}&port=${SSH_PORT}&direction=out" || true
+            echo ""
+          elif [ -n "${CPANEL_SECURITY_TOKEN:-}" ] && [ -f /tmp/cpanel.cookies ]; then
+            echo "Nettoyage de l'exception pare-feu pour $RUNNER_IP (in + out)..."
+            curl -sm 45 -b /tmp/cpanel.cookies \
+              "https://${SSH_HOST}:2083${CPANEL_SECURITY_TOKEN}/execute/SshWhitelist/remove?address=${RUNNER_IP}&port=${SSH_PORT}&direction=in" || true
+            echo ""
+            curl -sm 45 -b /tmp/cpanel.cookies \
+              "https://${SSH_HOST}:2083${CPANEL_SECURITY_TOKEN}/execute/SshWhitelist/remove?address=${RUNNER_IP}&port=${SSH_PORT}&direction=out" || true
+            echo ""
+            rm -f /tmp/cpanel.cookies
+          fi
 
       - name: Vérifier l'endpoint /api/health (optionnel)
         env:
