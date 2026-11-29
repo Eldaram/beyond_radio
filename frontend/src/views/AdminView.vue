@@ -189,7 +189,7 @@ onBeforeUnmount(() => {
           </div>
         </RouterLink>
         <span class="hidden sm:inline-flex rounded-lg border border-beyond-700 bg-beyond-700/30 px-2.5 py-1 text-xs font-semibold text-beyond-400">
-          Backoffice
+          Zone MJ
         </span>
       </div>
 
