@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background:
+      radial-gradient(circle at 18% 12%, rgba(91, 192, 190, 0.14), transparent 44%),
+      radial-gradient(circle at 82% 86%, rgba(58, 80, 107, 0.34), transparent 52%),
+      linear-gradient(160deg, #0b132b 0%, #1c2541 55%, #0b132b 100%);
+    min-height: 100vh;
+  }
+}
+
+/* Curseur de volume fluide personnalisé */
+input[type='range'].beyond-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].beyond-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  width: 16px;
+  border-radius: 9999px;
+  background: #e2f6f5;
+  border: 2px solid #5bc0be;
+  box-shadow: 0 0 12px rgba(91, 192, 190, 0.55);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+input[type='range'].beyond-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 0 16px rgba(91, 192, 190, 0.85);
+}
+
+input[type='range'].beyond-slider::-moz-range-thumb {
+  height: 16px;
+  width: 16px;
+  border-radius: 9999px;
+  background: #e2f6f5;
+  border: 2px solid #5bc0be;
+  box-shadow: 0 0 12px rgba(91, 192, 190, 0.55);
+  transition: transform 0.15s ease;
+}
+
+@keyframes eqBounce {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: eqBounce 0.9s ease-in-out infinite;
+}

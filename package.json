@@ -1,0 +1,15 @@
+{
+  "name": "beyond-radio",
+  "version": "1.0.0",
+  "description": "Beyond Radio — Webradio autonome 100% Node.js (compatible o2switch / cPanel)",
+  "private": true,
+  "main": "passenger.cjs",
+  "scripts": {
+    "start": "node passenger.cjs",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "test": "npm --prefix backend test && npm --prefix frontend test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

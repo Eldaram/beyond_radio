@@ -1,0 +1,36 @@
+# Dépendances Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Builds & artefacts
+dist/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Variables d'environnement locales (ne jamais commiter les secrets)
+.env
+.env.local
+.env.*.local
+
+# Fichiers audio locaux dans /music (seul .gitkeep est versionné)
+music/*
+!music/.gitkeep
+
+# Logs
+logs/
+*.log
+
+# OS & Éditeurs
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+

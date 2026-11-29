@@ -1,0 +1,129 @@
+name: Beyond Radio — Déploiement autonome sur o2switch
+
+on:
+  push:
+    branches: [deploy]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-o2switch
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, Tests & Déploiement SSH o2switch
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Configurer Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Installer, tester et compiler le Backend
+        working-directory: backend
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Installer, tester et compiler le Frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Préparer le bundle de déploiement
+        run: |
+          mkdir -p release/backend release/frontend
+          cp passenger.cjs package.json .env.example release/
+          cp backend/package.json backend/package-lock.json release/backend/
+          cp -r backend/dist release/backend/dist
+          cp -r frontend/dist release/frontend/dist
+
+      - name: Configurer la clé SSH
+        env:
+          SSH_KEY: ${{ secrets.O2SWITCH_SSH_KEY }}
+          SSH_HOST: ${{ secrets.O2SWITCH_SSH_HOST }}
+          SSH_PORT: ${{ secrets.O2SWITCH_SSH_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/o2switch_deploy
+          chmod 600 ~/.ssh/o2switch_deploy
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+      - name: Transférer les fichiers vers o2switch (rsync)
+        env:
+          SSH_HOST: ${{ secrets.O2SWITCH_SSH_HOST }}
+          SSH_USER: ${{ secrets.O2SWITCH_SSH_USER }}
+          SSH_PORT: ${{ secrets.O2SWITCH_SSH_PORT || '22' }}
+          DEPLOY_PATH: ${{ secrets.O2SWITCH_DEPLOY_PATH }}
+        run: |
+          ssh -i ~/.ssh/o2switch_deploy -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new \
+            "$SSH_USER@$SSH_HOST" "mkdir -p '$DEPLOY_PATH/music' '$DEPLOY_PATH/tmp'"
+
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/o2switch_deploy -p $SSH_PORT -o StrictHostKeyChecking=accept-new" \
+            --exclude='.env' \
+            --exclude='music/' \
+            --exclude='tmp/' \
+            --exclude='node_modules/' \
+            --exclude='backend/node_modules/' \
+            release/ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
+
+      - name: Installer les dépendances production & redémarrer Passenger
+        env:
+          SSH_HOST: ${{ secrets.O2SWITCH_SSH_HOST }}
+          SSH_USER: ${{ secrets.O2SWITCH_SSH_USER }}
+          SSH_PORT: ${{ secrets.O2SWITCH_SSH_PORT || '22' }}
+          DEPLOY_PATH: ${{ secrets.O2SWITCH_DEPLOY_PATH }}
+          NODE_ACTIVATE: ${{ secrets.O2SWITCH_NODE_ACTIVATE }}
+        run: |
+          ssh -i ~/.ssh/o2switch_deploy -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new \
+            "$SSH_USER@$SSH_HOST" bash -s -- "$DEPLOY_PATH" "$NODE_ACTIVATE" << 'EOF'
+          set -euo pipefail
+          DEPLOY_PATH="$1"
+          NODE_ACTIVATE="$2"
+
+          # Activer l'environnement virtuel Node.js créé par cPanel (Setup Node.js App)
+          if [ -n "$NODE_ACTIVATE" ] && [ -f "$NODE_ACTIVATE" ]; then
+            # shellcheck disable=SC1090
+            source "$NODE_ACTIVATE"
+          else
+            APP_DIR_NAME="$(basename "$DEPLOY_PATH")"
+            FOUND_ACTIVATE="$(ls -1 "$HOME/nodevenv/$APP_DIR_NAME"/*/bin/activate 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "$FOUND_ACTIVATE" ] && [ -f "$FOUND_ACTIVATE" ]; then
+              # shellcheck disable=SC1090
+              source "$FOUND_ACTIVATE"
+            fi
+          fi
+
+          echo "Node actif : $(node -v) | npm : $(npm -v)"
+          cd "$DEPLOY_PATH/backend"
+          npm ci --omit=dev --no-audit --no-fund
+
+          # Déclencher le redémarrage gracieux de Phusion Passenger (cPanel / o2switch)
+          mkdir -p "$DEPLOY_PATH/tmp" "$DEPLOY_PATH/music"
+          touch "$DEPLOY_PATH/tmp/restart.txt"
+          echo "Déploiement Beyond Radio terminé et Passenger rechargé."
+          EOF
+
+      - name: Vérifier l'endpoint /api/health (optionnel)
+        if: ${{ secrets.O2SWITCH_APP_URL != '' }}
+        env:
+          APP_URL: ${{ secrets.O2SWITCH_APP_URL }}
+        run: |
+          sleep 5
+          curl -fsS --retry 3 --retry-delay 5 "${APP_URL%/}/api/health"
+          echo ""
