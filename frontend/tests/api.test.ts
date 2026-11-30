@@ -39,7 +39,9 @@ describe('radioApi — En-têtes des requêtes administrateur', () => {
 
     await radioApi.reorderPlaylist(ADMIN_PASS, ['a', 'b']);
 
-    const [, init] = fetchMock.mock.calls[0];
+    const firstCall = fetchMock.mock.calls[0];
+    expect(firstCall).toBeDefined();
+    const init = firstCall?.[1];
     const headers = init?.headers as Record<string, string>;
     expect(headers.Authorization).toBe(`Bearer ${ADMIN_PASS}`);
     expect(headers['Content-Type']).toBe('application/json');
