@@ -13,6 +13,20 @@ export class PlaylistManager {
   private tracks: Track[] = [];
   private cursor = 0;
   private nowPlaying: NowPlaying | null = null;
+  private preferredOrder: string[] = [];
+  private onChange: (() => void) | null = null;
+
+  public setPreferredOrder(orderedIds: readonly string[]): void {
+    this.preferredOrder = [...orderedIds];
+  }
+
+  public setOnChange(listener: (() => void) | null): void {
+    this.onChange = listener;
+  }
+
+  public getOrderedTrackIds(): string[] {
+    return this.tracks.map((track) => track.id);
+  }
 
   public getTracks(): Track[] {
     return this.tracks.map((track) => ({ ...track }));
@@ -57,21 +71,38 @@ export class PlaylistManager {
     const previousIds = new Set(this.tracks.map((t) => t.id));
     const nextTracks: Track[] = [];
     let removed = 0;
+    const now = new Date().toISOString();
 
-    // 1. Conserver les pistes encore présentes dans leur ordre personnalisé
-    for (const existing of this.tracks) {
-      const updatedInput = incomingMap.get(existing.id);
-      if (updatedInput) {
-        nextTracks.push({
-          ...updatedInput,
-          id: existing.id,
-          order: nextTracks.length,
-          addedAt: existing.addedAt
-        });
-        incomingMap.delete(existing.id);
-      } else {
-        removed += 1;
+    // 1. Conserver les pistes encore présentes dans leur ordre personnalisé (ou restauré)
+    if (this.tracks.length > 0) {
+      for (const existing of this.tracks) {
+        const updatedInput = incomingMap.get(existing.id);
+        if (updatedInput) {
+          nextTracks.push({
+            ...updatedInput,
+            id: existing.id,
+            order: nextTracks.length,
+            addedAt: existing.addedAt
+          });
+          incomingMap.delete(existing.id);
+        } else {
+          removed += 1;
+        }
       }
+    } else if (this.preferredOrder.length > 0 && incomingMap.size > 0) {
+      for (const savedId of this.preferredOrder) {
+        const matchedInput = incomingMap.get(savedId);
+        if (matchedInput) {
+          nextTracks.push({
+            ...matchedInput,
+            id: savedId,
+            order: nextTracks.length,
+            addedAt: now
+          });
+          incomingMap.delete(savedId);
+        }
+      }
+      this.preferredOrder = [];
     }
 
     // 2. Ajouter les nouvelles pistes triées par chemin relatif à la fin
@@ -79,8 +110,7 @@ export class PlaylistManager {
       a.relativePath.localeCompare(b.relativePath)
     );
 
-    const now = new Date().toISOString();
-    let added = 0;
+    let added = nextTracks.filter((track) => !previousIds.has(track.id)).length;
     for (const [id, input] of newEntries) {
       if (!previousIds.has(id)) {
         added += 1;
@@ -94,10 +124,10 @@ export class PlaylistManager {
     }
 
     this.tracks = nextTracks;
-    if (this.tracks.length === 0) {
-      this.cursor = 0;
-    } else {
-      this.cursor = this.cursor % this.tracks.length;
+    this.realignCursor();
+
+    if (added > 0 || removed > 0) {
+      this.notifyChange();
     }
 
     return {
@@ -110,13 +140,14 @@ export class PlaylistManager {
   public upsertTrack(input: TrackInput): Track {
     const id = generateTrackId(input.relativePath);
     const existingIndex = this.tracks.findIndex((t) => t.id === id);
+    const existing = existingIndex >= 0 ? this.tracks[existingIndex] : undefined;
 
-    if (existingIndex >= 0) {
+    if (existing) {
       const updated: Track = {
         ...input,
         id,
         order: existingIndex,
-        addedAt: this.tracks[existingIndex].addedAt
+        addedAt: existing.addedAt
       };
       this.tracks[existingIndex] = updated;
       return { ...updated };
@@ -129,6 +160,7 @@ export class PlaylistManager {
       addedAt: new Date().toISOString()
     };
     this.tracks.push(created);
+    this.notifyChange();
     return { ...created };
   }
 
@@ -140,11 +172,8 @@ export class PlaylistManager {
       return false;
     }
     this.reindex();
-    if (this.tracks.length === 0) {
-      this.cursor = 0;
-    } else if (this.cursor >= this.tracks.length) {
-      this.cursor = 0;
-    }
+    this.realignCursor();
+    this.notifyChange();
     return true;
   }
 
@@ -177,14 +206,8 @@ export class PlaylistManager {
 
     this.tracks = reordered;
     this.reindex();
-
-    // Repositionner le curseur juste après le titre actuellement joué si connu
-    if (this.nowPlaying?.trackId) {
-      const playingIdx = this.tracks.findIndex((t) => t.id === this.nowPlaying?.trackId);
-      if (playingIdx >= 0 && this.tracks.length > 0) {
-        this.cursor = (playingIdx + 1) % this.tracks.length;
-      }
-    }
+    this.realignCursor();
+    this.notifyChange();
 
     return this.getPublicPlaylist();
   }
@@ -199,6 +222,9 @@ export class PlaylistManager {
 
     const safeIndex = this.cursor % this.tracks.length;
     const track = this.tracks[safeIndex];
+    if (!track) {
+      return null;
+    }
     this.cursor = (safeIndex + 1) % this.tracks.length;
     return { ...track };
   }
@@ -207,7 +233,7 @@ export class PlaylistManager {
    * Définit le titre en cours lors d'une lecture forcée par l'administrateur
    * et place le curseur sur la piste suivante de la playlist.
    */
-  public markPlayingTrack(track: Track): NowPlaying {
+  public markPlayingTrack(track: Track, startedAt?: string): NowPlaying {
     const idx = this.tracks.findIndex((t) => t.id === track.id);
     if (idx >= 0 && this.tracks.length > 0) {
       this.cursor = (idx + 1) % this.tracks.length;
@@ -219,9 +245,10 @@ export class PlaylistManager {
       artist: track.artist,
       album: track.album,
       duration: track.duration,
-      startedAt: new Date().toISOString()
+      startedAt: startedAt ?? new Date().toISOString()
     };
 
+    this.notifyChange();
     return { ...this.nowPlaying };
   }
 
@@ -258,6 +285,27 @@ export class PlaylistManager {
 
   public getNowPlaying(): NowPlaying | null {
     return this.nowPlaying ? { ...this.nowPlaying } : null;
+  }
+
+  private realignCursor(): void {
+    if (this.tracks.length === 0) {
+      this.cursor = 0;
+      return;
+    }
+
+    if (this.nowPlaying?.trackId) {
+      const playingIdx = this.tracks.findIndex((t) => t.id === this.nowPlaying?.trackId);
+      if (playingIdx >= 0) {
+        this.cursor = (playingIdx + 1) % this.tracks.length;
+        return;
+      }
+    }
+
+    this.cursor = this.cursor % this.tracks.length;
+  }
+
+  private notifyChange(): void {
+    this.onChange?.();
   }
 
   private reindex(): void {

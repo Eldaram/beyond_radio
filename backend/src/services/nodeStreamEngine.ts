@@ -3,7 +3,12 @@ import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Track } from '../types/track.js';
+import { createSilentMp3Frame, findMp3SyncOffset, stripId3Tags } from './mp3Frames.js';
+import { resolveResumeTarget, type ResumeTarget } from './playbackResume.js';
 import type { PlaylistManager } from './playlistManager.js';
+import type { PersistedRadioState } from './radioStateStore.js';
+
+export { createSilentMp3Frame, stripId3Tags } from './mp3Frames.js';
 
 export interface StreamControllerLike {
   playNow(filepath: string): Promise<void>;
@@ -16,64 +21,6 @@ const DEFAULT_BYTES_PER_SECOND = 24_000; // 192 kbps fallback
 const SILENCE_BYTES_PER_SECOND = 16_000; // 128 kbps MPEG-1 Layer 3 silent frame
 const MAX_BURST_BYTES = 32 * 1024;
 const MAX_CLIENT_BACKPRESSURE = 512 * 1024;
-
-/**
- * Génère une trame MP3 MPEG-1 Layer 3 (128 kbps, 44.1 kHz, stéréo) valide contenant du silence.
- * Utilisée en secours si le dossier /music ne contient temporairement aucun fichier MP3.
- */
-export function createSilentMp3Frame(): Buffer {
-  const frame = Buffer.alloc(417, 0);
-  frame[0] = 0xff;
-  frame[1] = 0xfb;
-  frame[2] = 0x90;
-  frame[3] = 0x00;
-  return frame;
-}
-
-/**
- * Calcule les bornes utiles d'un fichier MP3 en ignorant les en-têtes ID3v2
- * (qui peuvent contenir de lourdes pochettes JPEG) et le tag ID3v1 final.
- */
-export function stripId3Tags(raw: Buffer): Buffer {
-  let start = 0;
-  let end = raw.length;
-
-  // ID3v2 en début de fichier : "ID3" + version(2) + flags(1) + taille syncsafe(4)
-  if (raw.length >= 10 && raw[0] === 0x49 && raw[1] === 0x44 && raw[2] === 0x33) {
-    const flags = raw[5];
-    const tagSize =
-      ((raw[6] & 0x7f) << 21) |
-      ((raw[7] & 0x7f) << 14) |
-      ((raw[8] & 0x7f) << 7) |
-      (raw[9] & 0x7f);
-    const hasFooter = (flags & 0x10) !== 0;
-    start = Math.min(raw.length, 10 + tagSize + (hasFooter ? 10 : 0));
-  }
-
-  // ID3v1 en fin de fichier : 128 derniers octets commençant par "TAG"
-  if (
-    end - start >= 128 &&
-    raw[end - 128] === 0x54 &&
-    raw[end - 127] === 0x41 &&
-    raw[end - 126] === 0x47
-  ) {
-    end -= 128;
-  }
-
-  // Aligner sur le premier mot de synchro MPEG valide (0xFF 0xE0)
-  const scanLimit = Math.min(end - 1, start + 8192);
-  for (let i = start; i < scanLimit; i++) {
-    if (raw[i] === 0xff && (raw[i + 1] & 0xe0) === 0xe0) {
-      start = i;
-      break;
-    }
-  }
-
-  if (start >= end) {
-    return Buffer.alloc(0);
-  }
-  return raw.subarray(start, end);
-}
 
 interface LoadedAudioTrack {
   track: Track;
@@ -113,12 +60,14 @@ export class NodeStreamEngine implements StreamControllerLike {
     this.logger = options.logger;
   }
 
-  public start(): void {
-    if (this.running) return;
+  public start(initialState: PersistedRadioState | null = null): void {
+    if (this.running) {
+      return;
+    }
     this.running = true;
     this.lastTickMs = Date.now();
 
-    void this.advanceToNextTrack();
+    void this.startInitialPlayback(initialState);
 
     this.timer = setInterval(() => {
       this.tick();
@@ -149,31 +98,43 @@ export class NodeStreamEngine implements StreamControllerLike {
   }
 
   public attachClient(res: ServerResponse): void {
-    res.writeHead(200, {
-      'Content-Type': 'audio/mpeg',
-      'Cache-Control': 'no-cache, no-store, must-revalidate',
-      Pragma: 'no-cache',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-      'Access-Control-Allow-Origin': '*',
-      'icy-name': this.radioName
-    });
-
-    // Envoyer le petit buffer récent pour un démarrage quasi instantané du lecteur
-    for (const chunk of this.burstChunks) {
-      if (res.destroyed || res.writableEnded) return;
-      res.write(chunk);
-    }
-
-    this.clients.add(res);
-
-    const cleanup = () => {
+    const cleanup = (): void => {
       this.clients.delete(res);
     };
 
     res.on('close', cleanup);
     res.on('error', cleanup);
     res.on('finish', cleanup);
+    res.setTimeout?.(0);
+    res.socket?.setKeepAlive?.(true);
+
+    try {
+      res.writeHead(200, {
+        'Content-Type': 'audio/mpeg',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'Access-Control-Allow-Origin': '*',
+        'icy-name': this.radioName
+      });
+
+      // Envoyer le petit buffer récent pour un démarrage quasi instantané du lecteur
+      for (const chunk of this.burstChunks) {
+        if (res.destroyed || res.writableEnded) {
+          cleanup();
+          return;
+        }
+        res.write(chunk);
+      }
+
+      if (!res.destroyed && !res.writableEnded) {
+        this.clients.add(res);
+      }
+    } catch {
+      cleanup();
+      res.destroy();
+    }
   }
 
   public async playNow(filepath: string): Promise<void> {
@@ -188,6 +149,7 @@ export class NodeStreamEngine implements StreamControllerLike {
     }
 
     const gen = ++this.trackGeneration;
+    this.loadingNext = false;
     const loaded = await this.loadTrackBuffer(matched);
     if (gen !== this.trackGeneration) {
       return;
@@ -312,6 +274,59 @@ export class NodeStreamEngine implements StreamControllerLike {
   private clearBurst(): void {
     this.burstChunks = [];
     this.burstSize = 0;
+  }
+
+  private async startInitialPlayback(initialState: PersistedRadioState | null): Promise<void> {
+    const target = resolveResumeTarget(this.playlistManager.getTracks(), initialState);
+    if (target && (await this.tryResumeTrack(target))) {
+      return;
+    }
+    await this.advanceToNextTrack(true);
+  }
+
+  private async tryResumeTrack(target: ResumeTarget): Promise<boolean> {
+    if (path.extname(target.track.filepath).toLowerCase() !== '.mp3') {
+      return false;
+    }
+
+    this.loadingNext = true;
+    const gen = ++this.trackGeneration;
+
+    try {
+      const loaded = await this.loadTrackBuffer(target.track);
+      if (gen !== this.trackGeneration) {
+        return true;
+      }
+
+      const rawOffset = Math.round(target.offsetSeconds * loaded.bytesPerSecond);
+      if (rawOffset >= loaded.data.length) {
+        this.playlistManager.markPlayingTrack(target.track, target.startedAt);
+        return false;
+      }
+
+      loaded.offset = findMp3SyncOffset(loaded.data, rawOffset, loaded.data.length);
+      this.current = loaded;
+      this.playlistManager.markPlayingTrack(target.track, target.startedAt);
+      this.logger?.info(
+        {
+          title: target.track.title,
+          artist: target.track.artist,
+          offsetSeconds: Math.round(target.offsetSeconds)
+        },
+        'Reprise de la diffusion après redémarrage (moteur Node.js)'
+      );
+      return true;
+    } catch (err) {
+      this.logger?.warn(
+        { err, filepath: target.track.filepath },
+        'Impossible de reprendre la piste sauvegardée, passage à la suivante'
+      );
+      return false;
+    } finally {
+      if (gen === this.trackGeneration) {
+        this.loadingNext = false;
+      }
+    }
   }
 
   private async advanceToNextTrack(force = false): Promise<void> {

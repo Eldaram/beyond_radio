@@ -55,6 +55,7 @@ const envSchema = z.object({
     .transform((v) => v === 'true'),
 
   MUSIC_DIR: z.string().min(1).default('./music'),
+  STATE_FILE_PATH: z.string().min(1).default('./tmp/radio-state.json'),
   FRONTEND_DIST_DIR: z.string().optional(),
   STREAM_PUBLIC_URL: z.string().min(1).default('/stream'),
   CORS_ORIGIN: z.string().default('*')

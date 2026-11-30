@@ -116,6 +116,16 @@ describe('NodeStreamEngine — Diffuseur MP3 autonome 100% Node.js', () => {
     await engine.skip();
     expect(playlist.getNowPlaying()?.title).toBe('First Song');
 
+    // Vérifier qu'une erreur lors de l'écriture initiale ne fait pas planter le serveur
+    const brokenStream = new PassThrough();
+    const brokenRes = Object.assign(brokenStream, {
+      writeHead() {
+        throw new Error('EPIPE');
+      }
+    }) as unknown as ServerResponse;
+    expect(() => engine.attachClient(brokenRes)).not.toThrow();
+    expect(engine.getListenerCount()).toBe(1);
+
     engine.stop();
     expect(engine.getListenerCount()).toBe(0);
   });

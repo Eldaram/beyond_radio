@@ -16,6 +16,7 @@ import {
   type StreamControllerLike
 } from './services/nodeStreamEngine.js';
 import { PlaylistManager } from './services/playlistManager.js';
+import { RadioStateStore } from './services/radioStateStore.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, '../..');
@@ -150,27 +151,63 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
 export async function startServer(): Promise<void> {
   loadDotEnvFiles([process.cwd(), PROJECT_ROOT]);
 
-  const { app, config, musicWatcher, nodeStreamEngine } = await buildApp();
+  const { app, config, playlistManager, musicWatcher, nodeStreamEngine } = await buildApp();
 
   const resolvedMusicDir = path.isAbsolute(config.MUSIC_DIR)
     ? config.MUSIC_DIR
     : path.resolve(PROJECT_ROOT, config.MUSIC_DIR);
+  const resolvedStateFile = path.isAbsolute(config.STATE_FILE_PATH)
+    ? config.STATE_FILE_PATH
+    : path.resolve(PROJECT_ROOT, config.STATE_FILE_PATH);
 
   await mkdir(resolvedMusicDir, { recursive: true });
 
-  await musicWatcher.start();
-  nodeStreamEngine?.start();
+  const stateStore = new RadioStateStore(resolvedStateFile, app.log);
+  const savedState = await stateStore.load();
+  if (savedState && savedState.orderedTrackIds.length > 0) {
+    playlistManager.setPreferredOrder(savedState.orderedTrackIds);
+    app.log.info(
+      { savedTrackCount: savedState.orderedTrackIds.length, currentTrackId: savedState.currentTrackId },
+      'État sauvegardé de la playlist chargé depuis le disque'
+    );
+  }
 
-  const shutdown = async (signal: string) => {
-    app.log.info({ signal }, 'Arrêt gracieux de Beyond Radio...');
+  await musicWatcher.start();
+
+  playlistManager.setOnChange(() => {
+    const nowPlaying = playlistManager.getNowPlaying();
+    stateStore.save({
+      orderedTrackIds: playlistManager.getOrderedTrackIds(),
+      currentTrackId: nowPlaying?.trackId ?? null,
+      startedAt: nowPlaying?.startedAt ?? null
+    });
+  });
+
+  nodeStreamEngine?.start(savedState);
+
+  let isShuttingDown = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (isShuttingDown) {
+      return;
+    }
+    isShuttingDown = true;
+    app.log.info({ signal, pid: process.pid }, 'Arrêt gracieux de Beyond Radio...');
     nodeStreamEngine?.stop();
     await musicWatcher.stop();
+    await stateStore.flush();
     await app.close();
     process.exit(0);
   };
 
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('uncaughtException', (err) => {
+    app.log.fatal({ err, pid: process.pid }, 'Exception non capturée, arrêt du processus');
+    void shutdown('uncaughtException');
+  });
+  process.on('unhandledRejection', (reason) => {
+    app.log.error({ err: reason, pid: process.pid }, 'Promesse rejetée non gérée');
+  });
 
   await app.listen({
     host: config.HOST,
@@ -178,7 +215,8 @@ export async function startServer(): Promise<void> {
   });
 
   app.log.info(
-    `Beyond Radio opérationnel sur http://${config.HOST}:${config.PORT} (musique: ${resolvedMusicDir})`
+    { pid: process.pid, musicDir: resolvedMusicDir, stateFile: resolvedStateFile },
+    `Beyond Radio opérationnel sur http://${config.HOST}:${config.PORT}`
   );
 }
 

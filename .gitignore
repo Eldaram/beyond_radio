@@ -21,8 +21,9 @@ coverage/
 music/*
 !music/.gitkeep
 
-# Logs
+# Logs & état d'exécution local
 logs/
+tmp/
 *.log
 
 # OS & Éditeurs
